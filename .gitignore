@@ -4,3 +4,7 @@ __pycache__/
 *.wav
 *.pt
 .cache/
+credentials.json
+token.json
+*.onnx
+*.onnx.json

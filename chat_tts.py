@@ -8,19 +8,18 @@ import json
 import threading
 import queue
 import time
-from kokoro import KPipeline
+from piper import PiperVoice
 from faster_whisper import WhisperModel
 from pynput import keyboard
 
 # --- Config ---
 OLLAMA_MODEL  = "gemma4:26b"
 OLLAMA_URL    = "http://localhost:11434/api/chat"
-VOICE         = "ff_siwis"
-LANG          = "f"
+PIPER_MODEL   = "fr_FR-upmc-medium.onnx"  # multi-speaker : jessica(0) / pierre(1)
+PIPER_SPEAKER = 1                          # pierre (homme)
 SPEED         = 1.2
-SAMPLE_RATE   = 24_000
 OUTPUT_DEVICE = 4   # Bose QC Headphones (sortie)
-MIC_DEVICE    = 2   # Bose QC Headphones (entrée) — changer si besoin
+MIC_DEVICE    = 1   # WO Mic Device (smartphone)
 MIC_RATE      = 16_000  # Whisper attend du 16 kHz
 
 STT_MODEL   = "large-v3"
@@ -31,9 +30,10 @@ SENTENCE_END           = re.compile(r'(?<=[.!?…])\s+')
 MAX_WORDS_BEFORE_FLUSH = 30
 
 # --- Init TTS ---
-tts_device = "cuda" if torch.cuda.is_available() else "cpu"
-print(f"Kokoro sur : {tts_device.upper()}")
-pipeline = KPipeline(lang_code=LANG)
+print(f"Chargement de Piper ({PIPER_MODEL})...")
+tts_pipeline = PiperVoice.load(PIPER_MODEL)
+SAMPLE_RATE = tts_pipeline.config.sample_rate
+print(f"Piper prêt. Sample rate : {SAMPLE_RATE} Hz")
 
 # --- Init STT ---
 print("Chargement de Whisper large-v3 (CPU)...")
@@ -54,7 +54,7 @@ def start_recording():
         return
     recorded_frames = []
     recording = True
-    print("\n[Enregistrement... relâche F10 pour envoyer]", end="", flush=True)
+    print("\n[Enregistrement... appuie sur Espace pour envoyer]", end="", flush=True)
 
 def stop_and_transcribe():
     global recording
@@ -87,14 +87,18 @@ mic_stream.start()
 
 # --- Clavier ---
 def on_press(key):
-    if key == keyboard.Key.f12:
-        stop_event.set()
-    elif key == keyboard.Key.f10:
-        start_recording()
+    try:
+        if key.char == 'p':
+            stop_event.set()
+    except AttributeError:
+        if key == keyboard.Key.space:
+            if not recording:
+                start_recording()
+            else:
+                threading.Thread(target=stop_and_transcribe, daemon=True).start()
 
 def on_release(key):
-    if key == keyboard.Key.f10:
-        threading.Thread(target=stop_and_transcribe, daemon=True).start()
+    pass
 
 keyboard.Listener(on_press=on_press, on_release=on_release, daemon=True).start()
 
@@ -125,10 +129,13 @@ def clean_text(text: str) -> str:
 
 # --- Synthèse audio ---
 def make_audio(text: str) -> np.ndarray | None:
-    chunks = [audio for _, _, audio in pipeline(text, voice=VOICE, speed=SPEED)]
+    from piper.config import SynthesisConfig
+    chunks = list(tts_pipeline.synthesize(
+        text, syn_config=SynthesisConfig(length_scale=1.0 / SPEED, speaker_id=PIPER_SPEAKER)
+    ))
     if not chunks:
         return None
-    return np.concatenate(chunks).astype(np.float32)
+    return np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32)
 
 
 # --- Pipeline principal : Gemma + Kokoro ---
@@ -249,7 +256,7 @@ def chat_and_speak(user_message: str) -> str:
 
 # --- Boucle principale ---
 print("\n=== Chat vocal avec Gemma 4 + Kokoro TTS + Whisper STT ===")
-print("F10 (maintenir) pour parler | F12 pour couper | 'quit' pour quitter\n")
+print("Espace pour démarrer/arrêter l'enregistrement | P pour couper | 'quit' pour quitter\n")
 
 while True:
     try:
